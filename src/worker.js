@@ -28,6 +28,16 @@ function validDomain(value) {
   return typeof value === "string" && DOMAIN_RE.test(value.trim()) && !value.includes("..");
 }
 
+function normalizeDomain(value) {
+  if (typeof value !== "string") return "";
+  return value.trim().toLowerCase()
+    .replace(/\s+/g, "")
+    .replace(/^https?:\/\//i, "")
+    .replace(/^www\./i, "")
+    .split(/[/?#]/, 1)[0]
+    .replace(/\.$/, "");
+}
+
 async function fetchWithTimeout(url, options = {}, timeoutMs = 7000) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -127,7 +137,8 @@ async function supabaseRequest(env, path, { method = "GET", token, service = fal
 }
 
 async function authenticate(request, env) {
-  const token = request.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
+  const authorization = request.headers.get("Authorization")?.trim() || "";
+  const token = /^Bearer\s+(\S+)$/i.exec(authorization)?.[1];
   if (!token) return null;
   const { res, data: user } = await fetchJsonWithTimeout(`${env.SUPABASE_URL.replace(/\/$/, "")}/auth/v1/user`, {
     headers: { apikey: env.SUPABASE_ANON_KEY, authorization: `Bearer ${token}` },
@@ -136,15 +147,123 @@ async function authenticate(request, env) {
   return user?.id ? { id: user.id, email: user.email, token } : null;
 }
 
-function parseDomains(body) {
-  if (!Array.isArray(body.domains) || body.domains.length === 0 || body.domains.length > 150) {
-    throw new Error("Provide between 1 and 150 domains");
+function parseDomainImports(body) {
+  const raw = body?.domains;
+  const inputs = typeof raw === "string"
+    ? raw.split(/[,\r\n]+/)
+    : Array.isArray(raw) ? raw.flatMap(item => typeof item === "string" ? item.split(/[,\r\n]+/) : [item]) : null;
+  if (!inputs) return { domains: [], skipped: [], errors: [{ input: "", error: "domains must be an array or string" }] };
+  const candidates = inputs.map(item => {
+    const source = typeof item === "object" && item ? item.domain : item;
+    return {
+      input: source === null || source === undefined ? "" : String(source).trim(),
+      domain: normalizeDomain(source),
+      client_label: typeof item === "object" && item ? String(item.client_label || "").trim().slice(0, 120) : "",
+    };
+  }).filter(item => item.input);
+  if (!candidates.length) {
+    return { domains: [], skipped: [], errors: [{ input: "", error: "Provide at least one domain" }] };
   }
-  return body.domains.map(item => {
-    const domain = typeof item === "string" ? item.trim().toLowerCase() : String(item?.domain || "").trim().toLowerCase();
-    const clientLabel = typeof item === "object" && item ? String(item.client_label || "").trim().slice(0, 120) : "";
-    if (!validDomain(domain)) throw new Error(`Invalid domain: ${domain || "(empty)"}`);
-    return { domain, client_label: clientLabel };
+  if (candidates.length > 50) {
+    return {
+      domains: [],
+      skipped: [],
+      errors: [{ input: "", error: "Import is limited to 50 domains at a time" }],
+    };
+  }
+  const domains = [];
+  const skipped = [];
+  const errors = [];
+  const seen = new Set();
+  for (const candidate of candidates) {
+    if (!validDomain(candidate.domain)) {
+      errors.push({ input: candidate.input, error: "Invalid domain format" });
+    } else if (seen.has(candidate.domain)) {
+      skipped.push({ domain: candidate.domain, reason: "duplicate_in_import" });
+    } else {
+      seen.add(candidate.domain);
+      domains.push(candidate);
+    }
+  }
+  return { domains, skipped, errors };
+}
+
+function planLimitMessage(profile) {
+  return profile.plan === "free"
+    ? "Free plan allows up to 5 domains. Upgrade to Pro for 50 domains."
+    : "Pro plan allows up to 50 domains.";
+}
+
+async function handleBulkDomains(request, env, user) {
+  let body;
+  try { body = await request.json(); } catch {
+    return jsonResponse(request, env, {
+      added: [], skipped: [], errors: [{ input: "", error: "Invalid JSON" }],
+    }, 400);
+  }
+  const parsed = parseDomainImports(body);
+  if (parsed.errors.some(item => item.error === "Import is limited to 50 domains at a time")) {
+    return jsonResponse(request, env, { added: [], skipped: parsed.skipped, errors: parsed.errors }, 400);
+  }
+  if (!parsed.domains.length) {
+    return jsonResponse(request, env, { added: [], skipped: parsed.skipped, errors: parsed.errors });
+  }
+  const profile = await getProfile(env, user);
+  if (!profile) return jsonResponse(request, env, { added: [], skipped: parsed.skipped, errors: parsed.errors, message: "Account profile not found" }, 404);
+  const domainFilter = parsed.domains.map(item => `"${item.domain}"`).join(",");
+  const [existingResult, matchingResult] = await Promise.all([
+    supabaseRequest(env, `monitors?user_id=eq.${user.id}&select=id`, { token: user.token }),
+    supabaseRequest(env, `monitors?user_id=eq.${user.id}&domain=in.(${domainFilter})&select=domain`, { token: user.token }),
+  ]);
+  if (!existingResult.res.ok || !matchingResult.res.ok) {
+    return jsonResponse(request, env, {
+      added: [], skipped: parsed.skipped, errors: parsed.errors, message: "Could not check the existing domain list",
+    }, 502);
+  }
+  const currentCount = Array.isArray(existingResult.data) ? existingResult.data.length : 0;
+  const existing = new Set((matchingResult.data || []).map(row => row.domain));
+  const additions = parsed.domains.filter(item => {
+    if (existing.has(item.domain)) {
+      parsed.skipped.push({ domain: item.domain, reason: "already_monitored" });
+      return false;
+    }
+    return true;
+  });
+  if (currentCount + additions.length > profile.domain_limit) {
+    return jsonResponse(request, env, {
+      added: [],
+      skipped: [
+        ...parsed.skipped,
+        ...additions.map(item => ({ domain: item.domain, reason: "plan_limit" })),
+      ],
+      errors: parsed.errors,
+      message: planLimitMessage(profile),
+    }, 409);
+  }
+  if (!additions.length) {
+    return jsonResponse(request, env, { added: [], skipped: parsed.skipped, errors: parsed.errors });
+  }
+  const { res, data } = await supabaseRequest(env, "monitors", {
+    method: "POST",
+    token: user.token,
+    body: additions.map(item => ({ user_id: user.id, domain: item.domain, client_label: item.client_label })),
+    prefer: "return=representation",
+  });
+  if (!res.ok) {
+    const limitError = res.status === 409 || data?.code === "23514";
+    return jsonResponse(request, env, {
+      added: [],
+      skipped: limitError
+        ? [...parsed.skipped, ...additions.map(item => ({ domain: item.domain, reason: "plan_limit" }))]
+        : parsed.skipped,
+      errors: parsed.errors,
+      message: limitError ? planLimitMessage(profile) : (data?.message || "Could not add domains"),
+    }, limitError ? 409 : 502);
+  }
+  return jsonResponse(request, env, {
+    added: (data || []).map(item => item.domain),
+    skipped: parsed.skipped,
+    errors: parsed.errors,
   });
 }
 
@@ -162,38 +281,7 @@ async function handleMonitors(request, env, user) {
     return jsonResponse(request, env, data);
   }
   if (request.method === "POST") {
-    let rows;
-    try { rows = parseDomains(await request.json()); } catch (error) {
-      return jsonResponse(request, env, { error: error.message }, 400);
-    }
-    const unique = [...new Map(rows.map(row => [row.domain, row])).values()];
-    const profile = await getProfile(env, user);
-    if (!profile) return jsonResponse(request, env, { error: "Account profile not found" }, 404);
-    const { res: existingRes, data: existing } = await supabaseRequest(
-      env, `monitors?user_id=eq.${user.id}&select=id`, { token: user.token },
-    );
-    if (!existingRes.ok) return jsonResponse(request, env, { error: "Could not check monitor limit" }, 502);
-    const currentCount = Array.isArray(existing) ? existing.length : 0;
-    const existingRows = await supabaseRequest(
-      env, `monitors?user_id=eq.${user.id}&domain=in.(${unique.map(row => `"${row.domain}"`).join(",")})&select=domain`,
-      { token: user.token },
-    );
-    if (!existingRows.res.ok) return jsonResponse(request, env, { error: "Could not check existing domains" }, 502);
-    const known = new Set((existingRows.data || []).map(row => row.domain));
-    const additions = unique.filter(row => !known.has(row.domain));
-    if (currentCount + additions.length > profile.domain_limit) {
-      return jsonResponse(request, env, {
-        error: `Your ${profile.plan} plan allows ${profile.domain_limit} domains; ${currentCount} are already monitored.`,
-      }, 409);
-    }
-    if (!additions.length) return jsonResponse(request, env, { monitors: [], added: 0 });
-    const { res, data } = await supabaseRequest(env, "monitors", {
-      method: "POST", token: user.token,
-      body: additions.map(row => ({ ...row, user_id: user.id })),
-      prefer: "return=representation",
-    });
-    if (!res.ok) return jsonResponse(request, env, { error: data?.message || "Could not add monitors" }, res.status === 409 ? 409 : 502);
-    return jsonResponse(request, env, { monitors: data, added: data.length }, 201);
+    return handleBulkDomains(request, env, user);
   }
   if (request.method === "DELETE") {
     const id = new URL(request.url).searchParams.get("id");
@@ -340,7 +428,7 @@ function paymentDetails(provider, event) {
   const eventId = event.id || event.event_id || event.eventId;
   const email = entity.customer?.email || entity.customer_email || entity.email || entity.notes?.email || meta.email;
   const userId = meta.user_id || meta.supabase_user_id;
-  const plan = meta.plan === "agency" ? "agency" : "starter";
+  const plan = "pro";
   const isPaid = provider === "dodo"
     ? /payment\.succeeded|subscription\.(active|renewed)|payment\.captured/i.test(event.type || "")
     : /payment\.captured|subscription\.activated|subscription\.charged/i.test(event.event || "");
@@ -370,7 +458,7 @@ async function handlePaymentWebhook(request, env) {
   if (!insert.res.ok) return response({ error: "Could not record webhook event" }, 502);
   if (!details.isPaid) return response({ received: true, ignored: true });
 
-  const domainLimit = details.plan === "agency" ? 150 : 25;
+  const domainLimit = details.plan === "pro" ? 50 : 5;
   const update = await supabaseRequest(env, `profiles?${selector}`, {
     method: "PATCH", service: true,
     body: { plan: details.plan, domain_limit: domainLimit, subscription_status: details.status, payment_provider: provider },
@@ -400,17 +488,22 @@ async function handleRequest(request, env) {
   if (request.method === "POST" && url.pathname === "/api/webhooks/payment") {
     return handlePaymentWebhook(request, env);
   }
-  if (["/api/monitors", "/api/settings", "/api/alerts"].includes(url.pathname)) {
+  if (url.pathname.startsWith("/api/")) {
     let user;
     try { user = await authenticate(request, env); } catch {
       return jsonResponse(request, env, { error: "Could not verify session" }, 502);
     }
     if (!user) return jsonResponse(request, env, { error: "Sign in to continue" }, 401);
     try {
+      if (url.pathname === "/api/domains/bulk") {
+        return request.method === "POST"
+          ? await handleBulkDomains(request, env, user)
+          : jsonResponse(request, env, { error: "Method not allowed" }, 405);
+      }
       if (url.pathname === "/api/monitors") return await handleMonitors(request, env, user);
       if (url.pathname === "/api/settings" && request.method === "PATCH") return await handleSettings(request, env, user);
       if (url.pathname === "/api/alerts" && request.method === "GET") return await handleAlerts(request, env, user);
-      return jsonResponse(request, env, { error: "Method not allowed" }, 405);
+      return jsonResponse(request, env, { error: "Not found" }, 404);
     } catch (error) {
       return jsonResponse(request, env, { error: error.message || "Request failed" }, 502);
     }

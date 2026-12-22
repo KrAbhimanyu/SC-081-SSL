@@ -3,8 +3,8 @@ create extension if not exists pgcrypto;
 create table if not exists public.profiles (
   user_id uuid primary key references auth.users(id) on delete cascade,
   email text,
-  plan text not null default 'free' check (plan in ('free', 'starter', 'agency')),
-  domain_limit integer not null default 3 check (domain_limit in (3, 25, 150)),
+  plan text not null default 'free' check (plan in ('free', 'pro')),
+  domain_limit integer not null default 5 check (domain_limit in (5, 50)),
   alert_email text,
   slack_webhook_url text,
   subscription_status text not null default 'inactive',
@@ -38,16 +38,38 @@ create table if not exists public.monitors (
 create table if not exists public.alert_logs (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references public.profiles(user_id) on delete cascade,
+  domain_id uuid references public.monitors(id) on delete set null,
   monitor_id uuid references public.monitors(id) on delete set null,
   domain text not null,
   channel text not null,
   alert_type text not null,
   threshold integer,
+  threshold_days integer,
+  expiry_date date,
   status text not null,
   message text,
   error text,
   attempted_at timestamptz not null default now()
 );
+
+alter table public.profiles drop constraint if exists profiles_plan_check;
+alter table public.profiles drop constraint if exists profiles_domain_limit_check;
+update public.profiles
+set plan = case when plan = 'free' then 'free' else 'pro' end,
+    domain_limit = case when plan = 'free' then 5 else 50 end;
+alter table public.profiles alter column plan set default 'free';
+alter table public.profiles alter column domain_limit set default 5;
+alter table public.profiles add constraint profiles_plan_check check (plan in ('free', 'pro'));
+alter table public.profiles add constraint profiles_domain_limit_check check (domain_limit in (5, 50));
+
+alter table public.alert_logs
+  add column if not exists domain_id uuid references public.monitors(id) on delete set null;
+alter table public.alert_logs add column if not exists threshold_days integer;
+alter table public.alert_logs add column if not exists expiry_date date;
+update public.alert_logs
+set domain_id = coalesce(domain_id, monitor_id),
+    threshold_days = coalesce(threshold_days, threshold)
+where domain_id is null or threshold_days is null;
 
 create table if not exists public.webhook_events (
   id bigint generated always as identity primary key,
@@ -60,6 +82,8 @@ create table if not exists public.webhook_events (
 create index if not exists monitors_active_idx on public.monitors (is_active) where is_active = true;
 create index if not exists monitors_user_idx on public.monitors (user_id);
 create index if not exists alert_logs_user_time_idx on public.alert_logs (user_id, attempted_at desc);
+create unique index if not exists alert_logs_dedup_idx
+  on public.alert_logs (domain_id, alert_type, threshold_days, expiry_date, channel);
 
 alter table public.profiles enable row level security;
 alter table public.monitors enable row level security;

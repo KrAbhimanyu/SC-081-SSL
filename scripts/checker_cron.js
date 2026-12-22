@@ -1,13 +1,11 @@
+import { connect as tlsConnect } from "node:tls";
+import { pathToFileURL } from "node:url";
+
 const SUPABASE_URL = process.env.SUPABASE_URL?.replace(/\/$/, "");
 const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
 const ALERT_FROM_EMAIL = process.env.ALERT_FROM_EMAIL || "CertPulse <alerts@certpulse.example>";
 const THRESHOLDS = [30, 14, 7, 2, 0];
-
-if (!SUPABASE_URL || !SERVICE_KEY) {
-  console.error("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required.");
-  process.exit(1);
-}
 
 const serviceHeaders = {
   apikey: SERVICE_KEY,
@@ -123,28 +121,6 @@ function shouldAlert(days, previousThreshold) {
   return threshold !== null && threshold !== previousThreshold ? threshold : null;
 }
 
-async function logAttempt(monitor, channel, type, threshold, result) {
-  try {
-    await supabase("alert_logs", {
-      method: "POST",
-      headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({
-        user_id: monitor.user_id,
-        monitor_id: monitor.id,
-        domain: monitor.domain,
-        channel,
-        alert_type: type,
-        threshold,
-        status: result.status,
-        message: result.message || null,
-        error: result.error || null,
-      }),
-    });
-  } catch (error) {
-    console.error(`[${monitor.domain}] Could not log ${channel} ${type} attempt: ${error.message}`);
-  }
-}
-
 async function sendEmail(profile, monitor, type, threshold, days) {
   if (!profile.alert_email) {
     return { status: "skipped", error: "No alert email configured" };
@@ -189,15 +165,71 @@ async function sendSlack(profile, monitor, type, threshold, days) {
   }
 }
 
-async function sendAndLog(profile, monitor, type, threshold, days) {
+export async function reserveAlertAttempt(monitor, channel, type, threshold, expiryDate) {
+  const conflictFields = "domain_id,alert_type,threshold_days,expiry_date,channel";
+  const url = `${SUPABASE_URL}/rest/v1/alert_logs?on_conflict=${encodeURIComponent(conflictFields)}`;
+  const response = await fetchJsonTimeout(url, {
+    method: "POST",
+    headers: {
+      ...serviceHeaders,
+      Prefer: "resolution=ignore-duplicates,return=representation",
+    },
+    body: JSON.stringify({
+      user_id: monitor.user_id,
+      domain_id: monitor.id,
+      monitor_id: monitor.id,
+      domain: monitor.domain,
+      channel,
+      alert_type: type,
+      threshold,
+      threshold_days: threshold,
+      expiry_date: expiryDate,
+      status: "pending",
+    }),
+  }, 12000);
+  if (response.response.status === 409) return null;
+  if (!response.response.ok) {
+    throw new Error(`Could not reserve alert log (HTTP ${response.response.status})`);
+  }
+  return Array.isArray(response.data) ? response.data[0] || null : null;
+}
+
+async function updateAlertAttempt(id, result) {
+  await supabase(`alert_logs?id=eq.${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({
+      status: result.status,
+      message: result.message || null,
+      error: result.error || null,
+    }),
+  });
+}
+
+export async function sendAndLog(profile, monitor, type, threshold, days, expiryDate) {
   const attempts = [
-    ["email", sendEmail(profile, monitor, type, threshold, days)],
-    ["slack", sendSlack(profile, monitor, type, threshold, days)],
+    ["email", () => sendEmail(profile, monitor, type, threshold, days)],
+    ["slack", () => sendSlack(profile, monitor, type, threshold, days)],
   ];
   await Promise.all(attempts.map(async ([channel, promise]) => {
+    let reservation;
+    try {
+      reservation = await reserveAlertAttempt(monitor, channel, type, threshold, expiryDate);
+    } catch (error) {
+      console.error(`[${monitor.domain}] ${channel} alert was not sent because deduplication could not be verified: ${error.message}`);
+      return;
+    }
+    if (!reservation) {
+      console.log(`[${monitor.domain}] Duplicate ${channel} ${type} alert suppressed.`);
+      return;
+    }
     let result;
-    try { result = await promise; } catch (error) { result = { status: "failed", error: error.message }; }
-    await logAttempt(monitor, channel, type, threshold, result);
+    try { result = await promise(); } catch (error) { result = { status: "failed", error: error.message }; }
+    try {
+      await updateAlertAttempt(reservation.id, result);
+    } catch (error) {
+      console.error(`[${monitor.domain}] Could not update ${channel} ${type} attempt: ${error.message}`);
+    }
   }));
 }
 
@@ -255,13 +287,22 @@ async function processMonitor(monitor, profiles) {
     console.error(`[${monitor.domain}] No profile found for ${monitor.user_id}; results saved without alerts.`);
     return;
   }
-  if (sslThreshold !== null) await sendAndLog(profile, { ...monitor, last_error: update.last_error }, "ssl", sslThreshold, sslDays);
-  if (domainThreshold !== null) await sendAndLog(profile, { ...monitor, last_error: update.last_error }, "domain", domainThreshold, domainDays);
-  if (isNewDowntime) await sendAndLog(profile, { ...monitor, last_error: update.last_error }, "uptime", null, null);
+  if (sslThreshold !== null) {
+    const expiryDate = update.ssl_valid_to?.slice(0, 10) || null;
+    await sendAndLog(profile, { ...monitor, last_error: update.last_error }, "ssl", sslThreshold, sslDays, expiryDate);
+  }
+  if (domainThreshold !== null) {
+    const expiryDate = update.domain_expires_at?.slice(0, 10) || null;
+    await sendAndLog(profile, { ...monitor, last_error: update.last_error }, "domain", domainThreshold, domainDays, expiryDate);
+  }
+  if (isNewDowntime) await sendAndLog(profile, { ...monitor, last_error: update.last_error }, "uptime", null, null, null);
   console.log(`[${monitor.domain}] SSL=${sslDays ?? "unknown"}d domain=${domainDays ?? "unknown"}d up=${uptimeResult.is_up}`);
 }
 
 async function main() {
+  if (!SUPABASE_URL || !SERVICE_KEY) {
+    throw new Error("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required.");
+  }
   const monitors = [];
   const monitorQuery = "monitors?is_active=eq.true&select=id,user_id,domain,client_label,ssl_valid_to,ssl_days_left,ssl_issuer,domain_expires_at,domain_days_left,http_status,is_up,last_error,last_checked_at,last_ssl_alert_threshold,last_domain_alert_threshold,last_downtime_alert_at";
   for (let offset = 0; ; offset += 500) {
@@ -293,9 +334,9 @@ async function main() {
   }
 }
 
-import { connect as tlsConnect } from "node:tls";
-
-main().catch(error => {
-  console.error(`Fatal checker error: ${error.stack || error.message}`);
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(error => {
+    console.error(`Fatal checker error: ${error.stack || error.message}`);
+    process.exitCode = 1;
+  });
+}

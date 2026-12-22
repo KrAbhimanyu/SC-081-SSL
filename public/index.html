@@ -79,10 +79,12 @@
     .dashboard.active { display: block; }
     .dashboard-top { display: flex; justify-content: space-between; align-items: start; gap: 16px; }
     .dashboard-top p { color: var(--muted); margin: 5px 0 0; }
+    .dashboard-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .dashboard-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
     .panel h3 { margin: 0 0 15px; font-size: 1.03rem; }
     .form-stack { display: grid; gap: 12px; }
     .hint { margin: 7px 0 0; color: var(--muted); font-size: .82rem; }
+    .table-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
     .table-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
     table { border-collapse: collapse; width: 100%; min-width: 720px; background: white; font-size: .88rem; }
     th, td { padding: 12px 14px; text-align: left; border-bottom: 1px solid #edf1ee; }
@@ -93,6 +95,21 @@
     .message.error { color: var(--red); }
     .message.success { color: var(--green); }
     .small { font-size: .8rem; color: var(--muted); }
+    dialog.modal { width: min(620px, calc(100% - 24px)); max-height: min(90vh, 760px); padding: 24px; border: 1px solid var(--line); border-radius: 16px; color: var(--ink); background: white; box-shadow: 0 24px 80px #10281c30; }
+    dialog.modal::backdrop { background: #10251c88; backdrop-filter: blur(2px); }
+    .modal-heading { display: flex; align-items: start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+    .modal-heading h2 { margin: 0; font-size: 1.4rem; letter-spacing: -.04em; }
+    .modal-heading p { color: var(--muted); margin: 6px 0 0; line-height: 1.5; }
+    .icon-button { min-width: 38px; min-height: 38px; padding: 6px; border: 1px solid var(--line); color: var(--ink); background: white; font-size: 1.2rem; }
+    .plan-comparison { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 20px 0; }
+    .plan-option { border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+    .plan-option.pro { border-color: #9dcbb0; background: #f7fcf8; }
+    .plan-option h3 { margin: 0 0 8px; }
+    .plan-option p { color: var(--muted); margin: 6px 0; }
+    .plan-option .price { margin: 10px 0; }
+    .plan-option .button { width: 100%; margin-top: 8px; }
+    .modal-form { display: grid; gap: 14px; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
     footer { border-top: 1px solid var(--line); padding: 24px 0; color: var(--muted); font-size: .85rem; }
     @media (max-width: 800px) {
       .hero { grid-template-columns: 1fr; padding: 54px 0 42px; gap: 32px; }
@@ -110,6 +127,9 @@
       .auth-form { grid-template-columns: 1fr; }
       .field.full, .button-group { grid-column: auto; }
       .dashboard-top { align-items: center; }
+      .dashboard-actions { justify-content: flex-end; }
+      .plan-comparison { grid-template-columns: 1fr; }
+      .table-heading { align-items: start; flex-direction: column; }
     }
   </style>
 </head>
@@ -117,7 +137,7 @@
   <header>
     <nav class="wrap nav" aria-label="Main navigation">
       <a class="brand" href="#" style="text-decoration:none;color:inherit"><span class="brand-mark">C</span>CertPulse</a>
-      <div class="navlinks"><a href="#how">How it works</a><a href="#pricing">Founding deal</a><a class="button" href="#account">Open dashboard</a></div>
+      <div class="navlinks"><a href="#how">How it works</a><a href="#pricing">Plans</a><button type="button" class="secondary" id="nav-upgrade-button">Upgrade</button><a class="button" href="#account">Open dashboard</a></div>
     </nav>
   </header>
 
@@ -149,17 +169,17 @@
         </div>
         <div class="pricing" id="pricing">
           <article class="price-card">
-            <h3>Founding Deal · Global</h3><div class="price">$49 <small>/ year</small></div>
-            <p>Starter plan · 25 monitored domains · email and Slack notifications.</p>
+            <h3>Pro · Global</h3><div class="price">$49 <small>/ year</small></div>
+            <p>50 monitored domains · email and Slack notifications.</p>
             <a class="button" href="#account">Get the founding deal</a>
           </article>
           <article class="price-card featured">
-            <h3>Founding Deal · India</h3><div class="price">₹2,499 <small>/ year</small></div>
-            <p>Starter plan · 25 monitored domains · email and Slack notifications.</p>
+            <h3>Pro · India</h3><div class="price">₹2,499 <small>/ year</small></div>
+            <p>50 monitored domains · email and Slack notifications.</p>
             <a class="button" href="#account">Get the founding deal</a>
           </article>
         </div>
-        <p class="small" style="margin-top:12px">Founding plan activation is handled by the CertPulse team. Sign in to create your account and contact us for checkout access.</p>
+        <p class="small" style="margin-top:12px">Upgrade links can be configured for Razorpay or Dodo Payments. No billing portal or checkout SDK is required.</p>
       </div>
     </section>
 
@@ -185,17 +205,19 @@
         <section id="dashboard" class="dashboard" aria-label="Agency dashboard">
           <div class="dashboard-top">
             <div><div class="eyebrow">Agency workspace</div><h2 class="section-title">Monitor dashboard</h2><p id="plan-summary">Loading your plan…</p></div>
-            <button type="button" class="secondary" id="sign-out-button">Sign out</button>
+            <div class="dashboard-actions">
+              <button type="button" class="secondary" id="bulk-open-button">Bulk Add Domains</button>
+              <button type="button" id="upgrade-open-button">Upgrade to Pro</button>
+              <button type="button" class="secondary" id="sign-out-button">Sign out</button>
+            </div>
           </div>
           <div class="dashboard-grid">
-            <form id="bulk-form" class="panel">
-              <h3>Add domains</h3>
-              <div class="form-stack">
-                <div><label for="bulk-domains">Paste one domain per line</label><textarea id="bulk-domains" rows="5" placeholder="example.com&#10;client-site.net" required></textarea><p class="hint" id="domain-limit-hint"></p></div>
-                <button type="submit">Add monitors</button>
-                <div id="bulk-message" class="message" aria-live="polite"></div>
-              </div>
-            </form>
+            <div class="panel">
+              <h3>Domain portfolio</h3>
+              <p class="hint" id="domain-limit-hint"></p>
+              <button type="button" class="secondary" id="bulk-card-button">Open bulk importer</button>
+              <div id="bulk-message" class="message" aria-live="polite" style="margin-top:10px"></div>
+            </div>
             <form id="settings-form" class="panel">
               <h3>Alert settings</h3>
               <div class="form-stack">
@@ -207,7 +229,7 @@
             </form>
           </div>
           <div class="panel" style="padding:0;overflow:hidden">
-            <div style="padding:20px 20px 14px"><h3 style="margin:0">Your monitored domains</h3></div>
+            <div class="table-heading" style="padding:20px 20px 14px"><h3 style="margin:0">Your monitored domains</h3><button type="button" class="secondary" id="export-csv-button">Export CSV</button></div>
             <div class="table-wrap" style="border:0;border-radius:0">
               <table><thead><tr><th>Domain</th><th>Client label</th><th>SSL days left</th><th>Domain days left</th><th>Uptime</th><th></th></tr></thead><tbody id="monitor-rows"><tr><td class="empty" colspan="6">Sign in to load monitors.</td></tr></tbody></table>
             </div>
@@ -222,15 +244,48 @@
       </div>
     </section>
   </main>
+  <dialog id="bulk-dialog" class="modal" aria-labelledby="bulk-dialog-title">
+    <form id="bulk-form" class="modal-form">
+      <div class="modal-heading">
+        <div><h2 id="bulk-dialog-title">Bulk Add Domains</h2><p>Paste up to 50 domains. Separate entries with commas or new lines; URLs and paths are cleaned automatically.</p></div>
+        <button type="button" class="icon-button" id="bulk-close-button" aria-label="Close bulk importer">×</button>
+      </div>
+      <div><label for="bulk-domains">Domains</label><textarea id="bulk-domains" rows="8" placeholder="https://www.example.com/site&#10;client-site.net, docs.example.org" required></textarea><p class="hint" id="bulk-dialog-limit"></p></div>
+      <div id="bulk-dialog-message" class="message" aria-live="polite"></div>
+      <div class="modal-actions"><button type="button" class="secondary" id="bulk-cancel-button">Cancel</button><button type="submit">Add domains</button></div>
+    </form>
+  </dialog>
+  <dialog id="upgrade-dialog" class="modal" aria-labelledby="upgrade-dialog-title">
+    <div class="modal-heading">
+      <div><h2 id="upgrade-dialog-title">Upgrade to Pro</h2><p>More room for your agency portfolio, with a simple annual price.</p></div>
+      <button type="button" class="icon-button" id="upgrade-close-button" aria-label="Close upgrade dialog">×</button>
+    </div>
+    <div class="plan-comparison">
+      <article class="plan-option">
+        <h3>Free</h3><div class="price">₹0 <small>/ month</small></div>
+        <p>Up to 5 domains</p><p>SSL, domain and uptime checks</p>
+      </article>
+      <article class="plan-option pro">
+        <h3>Pro</h3><div class="price">₹2,499 <small>/ year India · $49/year Global</small></div>
+        <p>Up to 50 domains</p><p>Same simple alerts, expanded portfolio</p>
+        <a id="pro-inr-link" class="button" href="mailto:support@example.com">India · ₹2,499/year</a>
+        <a id="pro-usd-link" class="button secondary" href="mailto:support@example.com">Global · $49/year</a>
+      </article>
+    </div>
+    <p class="small">Need help? <a id="support-email-link" href="mailto:support@example.com">Contact support</a>.</p>
+  </dialog>
   <footer><div class="wrap">© <span id="year"></span> CertPulse · A simpler way to watch the details.</div></footer>
 
   <script>
+    const PRO_PAYMENT_LINK_INR = "";
+    const PRO_PAYMENT_LINK_USD = "";
+    const SUPPORT_EMAIL = "support@example.com";
     // Replace these three values with the Supabase project URL, anon/public key, and deployed Worker URL.
     const SUPABASE_URL = "https://gogeavhylkkidmerzccf.supabase.co";
     const SUPABASE_ANON_KEY = "sb_publishable_FnTLxUzYK0elgZGYiKmgog_LbJ9js2K";
     const WORKER_URL = "https://certpulse-api.YOUR_SUBDOMAIN.workers.dev";
     const SESSION_KEY = "certpulse_session";
-    const LIMITS = { free: 3, starter: 25, agency: 150 };
+    const LIMITS = { free: 5, pro: 50 };
     const $ = id => document.getElementById(id);
     let session = null;
     let profile = null;
@@ -264,8 +319,50 @@
         headers: { authorization: `Bearer ${session.access_token}`, "content-type": "application/json", ...(options.headers || {}) },
       });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+      if (!response.ok) {
+        const error = new Error(data.message || data.error || `Request failed (${response.status})`);
+        error.status = response.status;
+        throw error;
+      }
       return data;
+    }
+
+    function normalizeDomain(value) {
+      return String(value || "").trim().toLowerCase()
+        .replace(/\s+/g, "")
+        .replace(/^https?:\/\//i, "")
+        .replace(/^www\./i, "")
+        .split(/[/?#]/, 1)[0]
+        .replace(/\.$/, "");
+    }
+
+    function openBulkDialog() {
+      const domainLimit = currentPlanLimit();
+      $("bulk-dialog-limit").textContent = `${Math.max(0, domainLimit - monitors.length)} of ${domainLimit} domain slots available.`;
+      $("bulk-dialog-message").textContent = "";
+      $("bulk-dialog").showModal();
+      $("bulk-domains").focus();
+    }
+
+    function configureUpgradeLinks() {
+      const emailHref = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent("CertPulse Pro upgrade")}`;
+      $("support-email-link").href = emailHref;
+      for (const [id, paymentUrl] of [["pro-inr-link", PRO_PAYMENT_LINK_INR], ["pro-usd-link", PRO_PAYMENT_LINK_USD]]) {
+        const link = $(id);
+        link.href = paymentUrl || emailHref;
+        if (paymentUrl) {
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+        }
+      }
+    }
+
+    function showUpgradeModal() {
+      if (!$("upgrade-dialog").open) $("upgrade-dialog").showModal();
+    }
+
+    function currentPlanLimit() {
+      return LIMITS[profile?.plan] || Number(profile?.domain_limit) || LIMITS.free;
     }
 
     function saveSession(value) {
@@ -363,14 +460,16 @@
       monitors = monitorData;
       renderMonitors();
       renderAlerts(alertData);
-      $("plan-summary").textContent = `${profile.plan[0].toUpperCase()}${profile.plan.slice(1)} plan · ${monitors.length} of ${profile.domain_limit} domains monitored`;
-      $("domain-limit-hint").textContent = `${Math.max(0, profile.domain_limit - monitors.length)} slot(s) available on your ${profile.plan} plan.`;
+      const planName = profile.plan === "pro" ? "Pro" : "Free";
+      const domainLimit = currentPlanLimit();
+      $("plan-summary").textContent = `${planName} plan · ${monitors.length} of ${domainLimit} domains monitored`;
+      $("domain-limit-hint").textContent = `${Math.max(0, domainLimit - monitors.length)} slot(s) available on your ${profile.plan} plan.`;
       $("alert-email").value = profile.alert_email || "";
       $("slack-url").value = profile.slack_webhook_url || "";
     }
 
     function validateDomain(domain) {
-      return /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(domain);
+      return /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(normalizeDomain(domain));
     }
 
     function expiryBadge(days, label) {
@@ -381,7 +480,7 @@
 
     $("free-check-form").addEventListener("submit", async event => {
       event.preventDefault();
-      const domain = $("check-domain").value.trim().toLowerCase();
+      const domain = normalizeDomain($("check-domain").value);
       const output = $("check-result");
       const button = $("check-button");
       if (!validateDomain(domain)) {
@@ -477,24 +576,77 @@
       }
     });
 
+    for (const id of ["bulk-open-button", "bulk-card-button"]) {
+      $(id).addEventListener("click", openBulkDialog);
+    }
+    for (const id of ["upgrade-open-button", "nav-upgrade-button"]) {
+      $(id).addEventListener("click", showUpgradeModal);
+    }
+    $("bulk-close-button").addEventListener("click", () => $("bulk-dialog").close());
+    $("bulk-cancel-button").addEventListener("click", () => $("bulk-dialog").close());
+    $("upgrade-close-button").addEventListener("click", () => $("upgrade-dialog").close());
+    for (const id of ["bulk-dialog", "upgrade-dialog"]) {
+      $(id).addEventListener("click", event => {
+        if (event.target === $(id)) $(id).close();
+      });
+    }
+
     $("bulk-form").addEventListener("submit", async event => {
       event.preventDefault();
-      const message = $("bulk-message");
-      const lines = $("bulk-domains").value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-      if (!lines.length) return showMessage(message, "Add at least one domain.", "error");
-      const invalid = lines.find(line => !validateDomain(line));
-      if (invalid) return showMessage(message, `Invalid domain: ${invalid}`, "error");
-      const additions = [...new Set(lines.map(line => line.toLowerCase()))]
+      const message = $("bulk-dialog-message");
+      const inputs = $("bulk-domains").value.split(/[,\r\n]+/).map(value => value.trim()).filter(Boolean);
+      if (!inputs.length) return showMessage(message, "Add at least one domain.", "error");
+      if (inputs.length > 50) return showMessage(message, "Imports are limited to 50 domains at a time.", "error");
+      const domains = inputs.map(normalizeDomain);
+      const validAdditions = [...new Set(domains.filter(validateDomain))]
         .filter(domain => !monitors.some(monitor => monitor.domain === domain));
-      if (monitors.length + additions.length > profile.domain_limit) {
-        return showMessage(message, `Your plan supports ${profile.domain_limit} domains; ${monitors.length} are already monitored.`, "error");
+      if (monitors.length + validAdditions.length > currentPlanLimit()) {
+        showMessage(message, profile.plan === "free"
+          ? "Free plan allows up to 5 domains. Upgrade to Pro for 50 domains."
+          : "Pro plan allows up to 50 domains.", "error");
+        return showUpgradeModal();
       }
       try {
-        const result = await api("monitors", { method: "POST", body: JSON.stringify({ domains: additions }) });
-        $("bulk-domains").value = "";
-        showMessage(message, `${result.added} domain(s) added. First scheduled checks run within six hours.`, "success");
-        await refreshDashboard();
-      } catch (error) { showMessage(message, error.message, "error"); }
+        const result = await api("domains/bulk", { method: "POST", body: JSON.stringify({ domains }) });
+        const summary = `Added ${result.added.length}; skipped ${result.skipped.length}; invalid ${result.errors.length}.`;
+        const firstError = result.errors[0]?.error;
+        showMessage(message, [result.message, summary, firstError].filter(Boolean).join(" "), result.errors.length ? "error" : "success");
+        if (result.message && result.message.includes("Upgrade to Pro")) showUpgradeModal();
+        if (result.added.length) await refreshDashboard();
+      } catch (error) {
+        showMessage(message, error.message, "error");
+        if (error.status === 409) showUpgradeModal();
+      }
+    });
+
+    $("export-csv-button").addEventListener("click", () => {
+      const columns = [
+        ["Domain", monitor => monitor.domain],
+        ["Client Label", monitor => monitor.client_label || ""],
+        ["SSL Expiry", monitor => monitor.ssl_valid_to || ""],
+        ["SSL Days Left", monitor => monitor.ssl_days_left ?? ""],
+        ["SSL Issuer", monitor => monitor.ssl_issuer || ""],
+        ["Domain Expiry", monitor => monitor.domain_expires_at || ""],
+        ["Domain Days Left", monitor => monitor.domain_days_left ?? ""],
+        ["Uptime", monitor => monitor.is_up === null ? "Pending" : monitor.is_up ? "Up" : "Down"],
+        ["HTTP Status", monitor => monitor.http_status ?? ""],
+        ["Last Checked", monitor => monitor.last_checked_at || ""],
+      ];
+      const quote = value => {
+        const text = String(value);
+        const safe = /^[\t\r ]*[=+\-@]/.test(text) ? `'${text}` : text;
+        return `"${safe.replace(/"/g, '""')}"`;
+      };
+      const csv = [
+        columns.map(([label]) => quote(label)).join(","),
+        ...monitors.map(monitor => columns.map(([, value]) => quote(value(monitor))).join(",")),
+      ].join("\r\n");
+      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `certpulse-domains-${new Date().toISOString().slice(0, 10)}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
     });
 
     async function deleteMonitor(id, domain) {
@@ -520,6 +672,7 @@
 
     async function initialize() {
       $("year").textContent = new Date().getFullYear();
+      configureUpgradeLinks();
       if (!configReady()) {
         showMessage($("auth-message"), "Set the Supabase URL, anon key and Worker URL in the script configuration before use.", "error");
       } else {

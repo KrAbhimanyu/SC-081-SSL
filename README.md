@@ -16,13 +16,15 @@ The scheduled checker uses Node's `tls` module to read real peer certificates; a
 
 ## 1. Create Supabase project and schema
 
-1. Create a Supabase project on the Free plan and copy its Project URL, anon/public key, and service-role key from **Project Settings → API**.
+1. Create a Supabase project on the Free plan and copy the Project URL, publishable key, and server-only secret/service-role key from **Project Settings → API Keys**.
 2. Open **SQL Editor → New query**, paste the contents of [`supabase_schema.sql`](./supabase_schema.sql), and run it.
 3. In **Authentication → Providers**, enable Email. Configure email confirmation as desired.
 4. In **Authentication → URL Configuration**, add your Cloudflare Pages production URL to the allowed redirect URLs. Magic links return to the same page.
 5. Keep the service-role key private. It bypasses RLS and is used only by the Worker and GitHub Actions secret store.
 
 The schema creates the RLS policies and the signup profile trigger. `profiles` are readable by their owner but cannot be updated directly by a user; alert settings are saved through the Worker. Monitor inserts are also guarded by a database trigger so concurrent API requests cannot exceed the plan limit.
+
+The current plans are Free (5 domains) and Pro (50 domains). Re-running the schema migrates existing Free profiles to 5 domains and existing paid `starter`/`agency` profiles to Pro with a 50-domain limit. Existing monitors are retained.
 
 ## 2. Configure and deploy the Cloudflare Worker
 
@@ -65,17 +67,15 @@ In the Dodo Payments dashboard, set the webhook URL to:
 https://certpulse-api.<your-subdomain>.workers.dev/api/webhooks/payment?provider=dodo
 ```
 
-For Razorpay, use the same path with `?provider=razorpay`. Include the Supabase profile `user_id` or account email and a `plan` value of `starter` or `agency` in the provider's payment metadata/notes. Configure the matching signing secret with Wrangler. The Worker verifies the signature, records `(provider, event_id)` for idempotency, and upgrades the profile after a successful supported payment event.
+For Razorpay, use the same path with `?provider=razorpay`. Include the Supabase profile `user_id` or account email in the provider's payment metadata/notes. Configure the matching signing secret with Wrangler. The Worker verifies the signature, records `(provider, event_id)` for idempotency, and upgrades the profile to Pro after a successful supported payment event.
 
 ## 3. Configure and deploy Cloudflare Pages
 
-1. In `public/index.html`, replace the three configuration constants near the bottom of the file:
-   - `SUPABASE_URL`: Supabase Project URL.
-   - `SUPABASE_ANON_KEY`: Supabase anon/public key (never put the service-role key in the browser).
-   - `WORKER_URL`: deployed Worker origin, without a trailing slash.
-2. In Cloudflare, select **Workers & Pages → Create → Pages → Connect to Git** and choose this repository.
-3. Set the build command to blank/no build and the build output directory to `public`. Deploy.
-4. Add the resulting Pages origin to Supabase **Authentication → URL Configuration** and update `ALLOWED_ORIGIN` in `wrangler.toml` to that exact origin before redeploying the Worker.
+1. In `public/index.html`, the Supabase Project URL and publishable key are already configured for this project. Replace `WORKER_URL` with the deployed Worker origin, without a trailing slash. Never put the server-only secret/service-role key in the browser.
+2. At the top of the inline script, configure `PRO_PAYMENT_LINK_INR`, `PRO_PAYMENT_LINK_USD`, and `SUPPORT_EMAIL`. Leave payment links blank to direct customers to the support email until checkout links are ready.
+3. In Cloudflare, select **Workers & Pages → Create → Pages → Connect to Git** and choose this repository.
+4. Set the build command to blank/no build and the build output directory to `public`. Deploy.
+5. Add the resulting Pages origin to Supabase **Authentication → URL Configuration** and update `ALLOWED_ORIGIN` in `wrangler.toml` to that exact origin before redeploying the Worker.
 
 For local smoke-testing the static page, serve the `public` directory with any static file server. Authenticated API calls require the deployed Worker and configured Supabase project.
 
@@ -102,7 +102,7 @@ The workflow at `.github/workflows/daily-check.yml` runs `node scripts/checker_c
 For a local check, copy `.env.example` to `.env` and set the variables in your PowerShell session (do not commit `.env`):
 
 ```powershell
-$env:SUPABASE_URL = "https://YOUR_PROJECT.supabase.co"
+$env:SUPABASE_URL = "https://gogeavhylkkidmerzccf.supabase.co"
 $env:SUPABASE_SERVICE_ROLE_KEY = "YOUR_SERVICE_ROLE_KEY"
 $env:RESEND_API_KEY = "YOUR_RESEND_API_KEY"
 $env:ALERT_FROM_EMAIL = "CertPulse <alerts@example.com>"
@@ -111,21 +111,26 @@ node scripts/checker_cron.js
 
 The checker makes one TLS handshake, an RDAP lookup and an HTTPS GET with up to two retries per active domain. It isolates per-domain failures, waits three seconds between uptime retries, and sends threshold alerts at 30, 14, 7, 2 and 0 days remaining. A renewal beyond 35 days resets the corresponding alert threshold.
 
+Expiry alert delivery reserves a unique `(domain_id, alert_type, threshold_days, expiry_date, channel)` log entry before contacting email or Slack providers. The database unique index suppresses duplicate deliveries across overlapping or repeated six-hour runs.
+
 ## API summary
 
 - `GET /api/health`
 - `GET /api/free-check?domain=example.com`
-- `GET|POST|DELETE /api/monitors` (authenticated; delete uses `?id=<monitor-id>`)
+- `GET|POST|PATCH|DELETE /api/monitors` (authenticated; delete/update use `?id=<monitor-id>`)
+- `POST /api/domains/bulk` (authenticated; up to 50 comma- or newline-separated domain inputs)
 - `PATCH /api/settings` (authenticated; alert email and Slack webhook)
 - `GET /api/alerts` (authenticated; latest 50 attempts)
 - `POST /api/webhooks/payment?provider=dodo|razorpay` (signed provider webhook)
 - Worker scheduled event: daily Supabase keep-alive at 03:00 UTC
 
+The bulk import endpoint derives the owner exclusively from the verified Supabase access token, normalizes URLs/domains, and enforces the Free 5 / Pro 50 total-domain limit. Protected Worker APIs validate bearer tokens with Supabase Auth; the free checker is public and the payment webhook uses provider HMAC verification.
+
 ## Manual dashboard steps still required
 
 - Create the Supabase project, run the schema, and configure email auth/redirect URLs.
 - Add Worker secrets and deploy with Wrangler.
-- Set the three frontend constants and deploy the `public` folder to Pages.
+- Set the Worker URL and optional payment/support links in the frontend, then deploy the `public` folder to Pages.
 - Restrict the Worker CORS origin to the deployed Pages URL and redeploy.
 - Verify a Resend sender and add the GitHub Actions secrets; enable Actions and run the workflow once.
 - Optionally configure payment-provider webhooks and secrets; no checkout UI is included in this MVP.
