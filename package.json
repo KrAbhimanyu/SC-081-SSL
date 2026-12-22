@@ -1,0 +1,12 @@
+{
+  "name": "certpulse",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "check": "node --check src/worker.js && node --check scripts/checker_cron.js"
+  }
+}
