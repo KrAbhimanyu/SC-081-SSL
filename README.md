@@ -36,14 +36,13 @@ wrangler login
 From the project root, add the Worker secrets. Enter each value when prompted:
 
 ```powershell
-wrangler secret put SUPABASE_URL
 wrangler secret put SUPABASE_ANON_KEY
 wrangler secret put SUPABASE_SERVICE_ROLE_KEY
 wrangler secret put DODO_WEBHOOK_SECRET
 wrangler secret put RAZORPAY_WEBHOOK_SECRET
 ```
 
-The payment secrets are only needed if enabling their webhooks. Deploy the Worker:
+`SUPABASE_URL` is configured as a non-secret variable in `wrangler.toml`. The payment secrets are only needed if enabling their webhooks. Deploy the Worker:
 
 ```powershell
 wrangler deploy
