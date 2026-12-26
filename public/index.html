@@ -122,6 +122,28 @@
     }
     .mini-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
     .mini-grid strong { display: block; color: #fff; margin-top: 2px; }
+    .try-tools { width: min(760px, 100%); margin-top: 18px; }
+    .try-tools h2 { margin: 0 0 12px; color: #fff; font-size: 1.15rem; }
+    .tool-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+    .tool-tab { border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.07); color: #d9eae2; border-radius: 999px; padding: 8px 12px; cursor: pointer; font-size: .78rem; }
+    .tool-tab.active { background: #fff; color: var(--ink); }
+    .tool-panel { display: none; margin-top: 12px; }
+    .tool-panel.active { display: block; }
+    .tool-card { background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); border-radius: 14px; padding: 16px; color: #d9eae2; }
+    .status-pills { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 10px; }
+    .status-pill { background: rgba(255,255,255,.1); border-radius: 999px; padding: 5px 8px; font-size: .72rem; }
+    .calculator-row { display: grid; grid-template-columns: 96px 1fr 58px; align-items: center; gap: 8px; margin: 8px 0; font-size: .78rem; }
+    .calculator-track { height: 10px; background: rgba(255,255,255,.12); border-radius: 999px; overflow: hidden; }
+    .calculator-fill { height: 100%; background: var(--accent); border-radius: 999px; }
+    .calculator-summary { margin-top: 12px; color: #fff; font-size: .86rem; }
+    .calculator-cta { margin-top: 10px; }
+    .badge-preview { max-width: 100%; min-height: 20px; margin: 12px 0; }
+    .copy-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 8px; }
+    .copy-row input { font-size: .72rem; }
+    @media (max-width: 560px) {
+      .calculator-row { grid-template-columns: 82px 1fr 48px; }
+      .copy-row { grid-template-columns: 1fr; }
+    }
 
     .auth-form-side {
       background: var(--bg);
@@ -352,10 +374,51 @@
         </div>
         <div id="check-result" class="mini-result" aria-live="polite"></div>
       </form>
+
+      <section class="try-tools" aria-labelledby="try-tools-title">
+        <h2 id="try-tools-title">Try before you sign up</h2>
+        <div class="tool-tabs" role="tablist">
+          <button type="button" class="tool-tab active" data-tool="free">Free Site &amp; Security Check</button>
+          <button type="button" class="tool-tab" data-tool="calculator">47-Day SC-081 Calculator</button>
+          <button type="button" class="tool-tab" data-tool="badge">Live Status Badge Generator</button>
+        </div>
+        <div class="tool-panel active" data-tool-panel="free">
+          <div class="tool-card">
+            <form id="try-free-form" class="row">
+              <input id="try-free-domain" value="keepnudge.pages.dev" aria-label="Domain for free security check">
+              <button type="submit">Check site</button>
+            </form>
+            <div id="try-free-result" class="status-pills">Enter a domain to run the free check.</div>
+          </div>
+        </div>
+        <div class="tool-panel" data-tool-panel="calculator">
+          <div class="tool-card">
+            <label for="sites-range">Client websites managed</label>
+            <div style="display:grid;grid-template-columns:1fr 80px;gap:10px;align-items:center">
+              <input id="sites-range" type="range" min="1" max="500" value="25">
+              <input id="sites-number" type="number" min="1" max="500" value="25">
+            </div>
+            <div id="renewal-chart"></div>
+            <div id="renewal-summary" class="calculator-summary"></div>
+            <button type="button" class="calculator-cta" id="calculator-create-account">Create Account</button>
+          </div>
+        </div>
+        <div class="tool-panel" data-tool-panel="badge">
+          <div class="tool-card">
+            <form id="badge-form" class="row">
+              <input id="badge-domain" value="keepnudge.pages.dev" aria-label="Domain for status badge">
+              <button type="submit">Generate Badge</button>
+            </form>
+            <img id="badge-preview" class="badge-preview" alt="KeepNudge Status" src="https://keepnudge-api.certpulse-app.workers.dev/api/badge?domain=keepnudge.pages.dev">
+            <div class="copy-row"><input id="badge-markdown" readonly><button type="button" data-copy="badge-markdown">Copy</button></div>
+            <div class="copy-row"><input id="badge-html" readonly><button type="button" data-copy="badge-html">Copy</button></div>
+          </div>
+        </div>
+      </section>
     </div>
 
     <div class="auth-form-side">
-      <div class="auth-card">
+      <div class="auth-card" id="auth-card">
         <h2 id="auth-title">Sign in to KeepNudge</h2>
         <p class="sub" id="auth-subtitle">Enter your work email and password to open your dashboard.</p>
 
@@ -1143,7 +1206,7 @@
         const res = await fetch(`${WORKER_URL}/api/free-check?domain=${encodeURIComponent(domain)}`);
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Check failed");
-        const up = data.http_status !== null && data.http_status < 500;
+        const up = data.https_ok ?? (data.http_status !== null && data.http_status < 500);
         const fmt = v => v ? new Date(v).toLocaleDateString() : "Not found";
         out.innerHTML = `<div class="mini-card">
           <div style="display:flex;justify-content:space-between;align-items:center">
@@ -1152,7 +1215,9 @@
           </div>
           <div class="mini-grid">
             <div>Latency<strong>${data.latency_ms === null ? "—" : `${data.latency_ms} ms`}</strong></div>
-            <div>Domain Expiry<strong>${fmt(data.domain_expires_at)}</strong></div>
+            <div>Domain Expiry<strong>${fmt(data.domain_expiry_date || data.domain_expires_at)}</strong></div>
+            <div>HTTP→HTTPS<strong>${data.http_to_https_redirect ? "Yes" : "No"}</strong></div>
+            <div>HSTS<strong>${data.hsts_enabled ? "Enabled" : "Missing"}</strong></div>
           </div>
         </div>`;
       } catch (err) {
@@ -1160,6 +1225,72 @@
       } finally {
         btn.disabled = false;
         btn.textContent = "Check";
+      }
+    });
+
+    document.querySelectorAll(".tool-tab").forEach(tab => tab.addEventListener("click", () => {
+      document.querySelectorAll(".tool-tab").forEach(item => item.classList.toggle("active", item === tab));
+      document.querySelectorAll("[data-tool-panel]").forEach(panel => panel.classList.toggle("active", panel.dataset.toolPanel === tab.dataset.tool));
+    }));
+
+    const renewalData = [["2025 (398 days)", 398], ["2026 (200 days — SC-081)", 200], ["Mar 2027 (100 days)", 100], ["Mar 2029 (47 days)", 47]];
+    function updateCalculator() {
+      let sites = Math.min(500, Math.max(1, Number($("sites-number").value) || 1));
+      $("sites-number").value = sites;
+      $("sites-range").value = sites;
+      const values = renewalData.map(([, days]) => Math.ceil(sites * (365 / days)));
+      const max = Math.max(...values);
+      $("renewal-chart").innerHTML = renewalData.map((item, index) => `
+        <div class="calculator-row"><span>${item[0]}</span><div class="calculator-track"><div class="calculator-fill" style="width:${(values[index] / max) * 100}%"></div></div><strong>${values[index]}</strong></div>`).join("");
+      $("renewal-summary").textContent = `By 2029, your team will handle ${values[3]} renewals/year — roughly ${(values[3] / 52).toFixed(1)} every week.`;
+    }
+    $("sites-range").addEventListener("input", e => { $("sites-number").value = e.target.value; updateCalculator(); });
+    $("sites-number").addEventListener("input", updateCalculator);
+    $("calculator-create-account").addEventListener("click", () => {
+      $("auth-card").scrollIntoView({ behavior: "smooth", block: "center" });
+      $("tab-signup").click();
+    });
+    updateCalculator();
+
+    function setBadge(domain) {
+      const safeDomain = normalizeDomain(domain);
+      if (!validateDomain(safeDomain)) return;
+      const badgeUrl = `${WORKER_URL}/api/badge?domain=${encodeURIComponent(safeDomain)}`;
+      $("badge-preview").src = badgeUrl;
+      $("badge-markdown").value = `[[${badgeUrl}]](https://keepnudge.pages.dev)`;
+      $("badge-html").value = `<a href="https://keepnudge.pages.dev"><img src="${badgeUrl}" alt="KeepNudge Status"></a>`;
+    }
+    $("badge-form").addEventListener("submit", e => { e.preventDefault(); setBadge($("badge-domain").value); });
+    document.querySelectorAll("[data-copy]").forEach(button => button.addEventListener("click", async () => {
+      const input = $(button.dataset.copy);
+      await navigator.clipboard.writeText(input.value);
+      button.textContent = "Copied";
+      setTimeout(() => { button.textContent = "Copy"; }, 1200);
+    }));
+    setBadge($("badge-domain").value);
+
+    $("try-free-form").addEventListener("submit", async e => {
+      e.preventDefault();
+      const domain = normalizeDomain($("try-free-domain").value);
+      const out = $("try-free-result");
+      if (!validateDomain(domain)) {
+        out.innerHTML = '<span class="status-pill">Enter a valid domain</span>';
+        return;
+      }
+      out.textContent = "Checking…";
+      try {
+        const res = await fetch(`${WORKER_URL}/api/free-check?domain=${encodeURIComponent(domain)}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Check failed");
+        const expiryDays = data.domain_days_left === null || data.domain_days_left === undefined ? "Not found" : `${data.domain_days_left} days`;
+        out.innerHTML = `
+          <span class="status-pill">HTTPS Status: ${(data.https_ok ?? (data.status_code > 0 && data.status_code < 500)) ? "OK" : "Unavailable"}</span>
+          <span class="status-pill">Latency: ${data.latency_ms === null ? "—" : `${data.latency_ms} ms`}</span>
+          <span class="status-pill">HTTP→HTTPS Redirect: ${data.http_to_https_redirect ? "Yes" : "No"}</span>
+          <span class="status-pill">HSTS: ${data.hsts_enabled ? "Enabled" : "Missing"}</span>
+          <span class="status-pill">Domain Expiry Days Left: ${expiryDays}</span>`;
+      } catch (err) {
+        out.innerHTML = `<span class="status-pill">${err.message}</span>`;
       }
     });
 

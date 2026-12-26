@@ -64,8 +64,18 @@ async function freeCheck(domain) {
   const checks = await Promise.allSettled([
     (async () => {
       const start = Date.now();
-      const result = await fetchWithTimeout(`https://${domain}`, { method: "HEAD", redirect: "manual" }, 7000);
-      return { status: result.status, latency_ms: Date.now() - start };
+      let result;
+      try {
+        result = await fetchWithTimeout(`https://${domain}`, { method: "HEAD", redirect: "manual" }, 7000);
+      } catch {
+        result = await fetchWithTimeout(`https://${domain}`, { method: "GET", redirect: "manual" }, 7000);
+      }
+      return { status: result.status, latency_ms: Date.now() - start, hsts_enabled: Boolean(result.headers.get("strict-transport-security")) };
+    })(),
+    (async () => {
+      const result = await fetchWithTimeout(`http://${domain}`, { method: "HEAD", redirect: "manual" }, 7000);
+      const location = result.headers.get("location") || "";
+      return [301, 302, 307, 308].includes(result.status) && /^https:\/\/[^/]+/i.test(location);
     })(),
     (async () => {
       const { res, data: body } = await fetchJsonWithTimeout(`https://rdap.org/domain/${encodeURIComponent(domain)}`, {}, 7000);
@@ -83,12 +93,18 @@ async function freeCheck(domain) {
     })(),
   ]);
   const http = checks[0].status === "fulfilled" ? checks[0].value : null;
-  const rdap = checks[1].status === "fulfilled" ? checks[1].value : null;
-  const cert = checks[2].status === "fulfilled" ? checks[2].value : null;
+  const redirect = checks[1].status === "fulfilled" ? checks[1].value : false;
+  const rdap = checks[2].status === "fulfilled" ? checks[2].value : null;
+  const cert = checks[3]?.status === "fulfilled" ? checks[3].value : null;
   return {
     domain,
+    https_ok: Boolean(http && http.status > 0 && http.status < 500),
+    status_code: http?.status ?? null,
     http_status: http?.status ?? null,
     latency_ms: http?.latency_ms ?? null,
+    http_to_https_redirect: redirect,
+    hsts_enabled: http?.hsts_enabled ?? false,
+    domain_expiry_date: rdap,
     domain_expires_at: rdap,
     domain_days_left: rdap ? Math.ceil((Date.parse(rdap) - Date.now()) / 86400000) : null,
     ssl_estimate_valid_to: cert,
@@ -97,6 +113,31 @@ async function freeCheck(domain) {
     rdap_available: Boolean(rdap),
     certificate_estimate_available: Boolean(cert),
   };
+}
+
+async function badgeSvg(request, env, url) {
+  const domain = normalizeDomain(url.searchParams.get("domain") || "");
+  if (!validDomain(domain)) return jsonResponse(request, env, { error: "Enter a valid domain name" }, 400);
+  let reachable = false;
+  let latency = 0;
+  const start = Date.now();
+  try {
+    let result;
+    try {
+      result = await fetchWithTimeout(`https://${domain}`, { method: "HEAD", redirect: "follow" }, 5000);
+    } catch {
+      result = await fetchWithTimeout(`https://${domain}`, { method: "GET", redirect: "follow" }, 5000);
+    }
+    reachable = result.status > 0 && result.status < 500;
+    latency = Date.now() - start;
+  } catch {
+    reachable = false;
+  }
+  const right = reachable ? `HTTPS OK · ${latency}ms` : "DOWN";
+  const rightWidth = right.length * 7 + 16;
+  const totalWidth = 82 + rightWidth;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="20" role="img" aria-label="KeepNudge: ${right}"><linearGradient id="b" x2="0" y2="100%"><stop offset="0" stop-color="#fff" stop-opacity=".7"/><stop offset=".1" stop-opacity=".1"/><stop offset=".9" stop-opacity=".3"/><stop offset="1" stop-opacity=".2"/></linearGradient><mask id="a"><rect width="${totalWidth}" height="20" rx="3" fill="#fff"/></mask><g mask="url(#a)"><rect width="82" height="20" fill="#0f172a"/><rect x="82" width="${rightWidth}" height="20" fill="${reachable ? "#16a34a" : "#dc2626"}"/><rect width="${totalWidth}" height="20" fill="url(#b)"/></g><g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,sans-serif" font-size="11"><text x="41" y="15" fill="#fff">KeepNudge</text><text x="${82 + rightWidth / 2}" y="15" fill="#fff">${right}</text></g></svg>`;
+  return new Response(svg, { headers: { "content-type": "image/svg+xml", "cache-control": "public, max-age=300", ...corsHeaders(request, env) } });
 }
 
 function supabaseHeaders(env, token, service = false) {
@@ -480,8 +521,20 @@ async function handleRequest(request, env) {
   if (request.method === "GET" && url.pathname === "/api/health") {
     return jsonResponse(request, env, { ok: true, service: "certpulse-api" });
   }
-  if (request.method === "GET" && url.pathname === "/api/free-check") {
-    const domain = (url.searchParams.get("domain") || "").trim().toLowerCase();
+  if (request.method === "GET" && url.pathname === "/api/badge") {
+    return badgeSvg(request, env, url);
+  }
+  if ((request.method === "GET" || request.method === "POST") && url.pathname === "/api/free-check") {
+    let domain = (url.searchParams.get("domain") || "").trim();
+    if (request.method === "POST" && !domain) {
+      try {
+        const body = await request.json();
+        domain = typeof body?.domain === "string" ? body.domain : "";
+      } catch {
+        return jsonResponse(request, env, { error: "Invalid JSON" }, 400);
+      }
+    }
+    domain = normalizeDomain(domain);
     if (!validDomain(domain)) return jsonResponse(request, env, { error: "Enter a valid domain name without a protocol or path" }, 400);
     return jsonResponse(request, env, await freeCheck(domain));
   }
