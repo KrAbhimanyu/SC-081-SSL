@@ -7,4 +7,4 @@ crons = ["0 3 * * *"]
 
 [vars]
 SUPABASE_URL = "https://gogeavhylkkidmerzccf.supabase.co"
-ALLOWED_ORIGIN = "https://certpulse-2kh.pages.dev"
+ALLOWED_ORIGIN = "https://keepnudge.pages.dev"
